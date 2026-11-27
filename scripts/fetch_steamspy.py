@@ -8,6 +8,7 @@ args, _ = p.parse_known_args()
 
 MAX_ATTEMPTS = 3        # retries for "Too many connections"
 MAX_SKIPS_IN_A_ROW = 3  # this many unreadable pages in a row = past the end
+MIN_PAGE = 86           # always go at least this far before accepting an end signal
 
 all_games, page, skipped, skips_in_a_row = {}, 0, [], 0
 while True:
@@ -25,9 +26,14 @@ while True:
 
         body = r.text.strip()
         if r.status_code != 200:                       # 500 etc. = past the end
-            print(f"page {page}: HTTP {r.status_code}, treating as the end")
-            end_reached = True
-            break
+            if page >= MIN_PAGE:
+                print(f"page {page}: HTTP {r.status_code}, treating as the end")
+                end_reached = True
+                break
+            else:
+                print(f"page {page}: HTTP {r.status_code} before page {MIN_PAGE}, retrying")
+                time.sleep(10 * attempt)
+                continue
         if "Too many connections" in body:             # SteamSpy busy: wait and retry
             print(f"page {page} attempt {attempt}: too many connections")
             time.sleep(10 * attempt)
@@ -36,9 +42,14 @@ while True:
             data = json.loads(body) if body else {}
             break
         except ValueError:
-            print(f"page {page}: unexpected response: {body[:200]!r}, treating as the end")
-            end_reached = True
-            break
+            if page >= MIN_PAGE:
+                print(f"page {page}: unexpected response: {body[:200]!r}, treating as the end")
+                end_reached = True
+                break
+            else:
+                print(f"page {page}: unexpected response before page {MIN_PAGE}, retrying")
+                time.sleep(10 * attempt)
+                continue
 
     if end_reached:
         break
@@ -47,7 +58,7 @@ while True:
         skipped.append(page)
         skips_in_a_row += 1
         print(f"page {page} skipped ({skips_in_a_row} in a row)")
-        if skips_in_a_row >= MAX_SKIPS_IN_A_ROW:
+        if skips_in_a_row >= MAX_SKIPS_IN_A_ROW and page >= MIN_PAGE:
             print("several pages in a row unreadable, treating as the end")
             break
         page += 1
@@ -56,14 +67,20 @@ while True:
 
     skips_in_a_row = 0
     if not data:
-        print(f"page {page} empty, done")
-        break
+        if page >= MIN_PAGE:
+            print(f"page {page} empty, done")
+            break
+        else:
+            print(f"page {page} empty before page {MIN_PAGE}, continuing")
+            page += 1
+            time.sleep(2)
+            continue
 
     before = len(all_games)
     all_games.update(data)
     added = len(all_games) - before
     print(f"page {page}: {len(data)} games, {added} new | total: {len(all_games)}")
-    if added == 0:
+    if added == 0 and page >= MIN_PAGE:
         print("page added no new games, done")
         break
     page += 1
